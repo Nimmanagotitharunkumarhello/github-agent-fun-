@@ -22,17 +22,24 @@ jobs:
           }
 
           guard() {
-            local PAT="$1" OWNER="$2" NOW C RESP FILE SHA BODY RES NEWSHA
+            local PAT="$1" OWNER="$2" NOW C RESP ERR FILE SHA BODY RES NEWSHA
             if [ -z "$PAT" ]; then
               echo "⚠️ Token for $OWNER is empty! Please check GitHub Secrets."
-              return 0
+              return 1
             fi
 
             NOW=$(date -u +%H%M)
             RESP=$(curl -s -H "Authorization: bearer $PAT" https://api.github.com/graphql \
-              -d "{\"query\":\"query{viewer{contributionsCollection(from:\\\"$(date -u +%FT00:00:00Z)\\\",to:\\\"$(date -u +%FT%TZ)\\\"){contributionCalendar{contributionDays{contributionCount}}}}}\"}")
+              -d "{\"query\":\"query{viewer{contributionsCollection(from:\\\"$(date -u +%FT00:00:00Z)\\\",to:\\\"$(date -u +%FT%TZ)\\\"){contributionCalendar{weeks{contributionDays{contributionCount}}}}}}\"}")
 
-            C=$(echo "$RESP" | jq '[.data?.viewer?.contributionsCollection?.contributionCalendar?.contributionDays[]?.contributionCount // 0] | add // 0' 2>/dev/null || echo "0")
+            if echo "$RESP" | jq -e '.errors or (.message // empty)' >/dev/null 2>&1; then
+              ERR=$(echo "$RESP" | jq -r '.message // .errors[0].message // "unknown"')
+              echo "❌ [$OWNER] GraphQL API error: $RESP"
+              tg "❌ [$OWNER] GraphQL API error: $ERR"
+              return 1
+            fi
+
+            C=$(echo "$RESP" | jq '[.data?.viewer?.contributionsCollection?.contributionCalendar?.weeks[]?.contributionDays[]?.contributionCount // 0] | add // 0')
             echo "Account $OWNER: today contributions count = $C"
 
             if [ "$C" -gt 0 ]; then
@@ -46,7 +53,10 @@ jobs:
               tg "🔥 [$OWNER] still 0 — auto-rescuing..."
               FILE=$(curl -s -H "Authorization: Bearer $PAT" "https://api.github.com/repos/$OWNER/daily-log/contents/README.md")
               SHA=$(echo "$FILE" | jq -r '.sha // empty')
-              BODY=$(echo "$FILE" | jq -r '.content // empty' | base64 -d 2>/dev/null || echo "# Daily Log")
+              BODY=$(echo "$FILE" | jq -r '.content // empty' | base64 -d 2>/dev/null || true)
+              if [ -z "$(echo "$BODY" | tr -d '[:space:]')" ]; then
+                BODY="# Daily Log"
+              fi
               printf '%s\n### %s — kept alive 🔥 (auto-rescue)\n' "$BODY" "$(date -u +%F)" | base64 -w0 > /tmp/b64
               
               if [ -n "$SHA" ]; then
@@ -62,11 +72,16 @@ jobs:
               if [ -n "$NEWSHA" ]; then
                 tg "🤖 [$OWNER] rescue committed — streak saved ✅"
               else
-                tg "❌ [$OWNER] rescue FAILED"
+                ERR=$(echo "$RES" | jq -r '.message // empty')
+                echo "❌ [$OWNER] rescue FAILED: $RES"
+                tg "❌ [$OWNER] rescue FAILED: ${ERR:-unknown error}"
+                return 1
               fi
             fi
           }
 
-          guard "$PAT_MAIN" "hackerrrarccc-sys"
-          guard "$PAT_PERS" "Nimmanagotitharunkumarhello"
+          FAILED=0
+          guard "$PAT_MAIN" "hackerrrarccc-sys" || FAILED=1
+          guard "$PAT_PERS" "Nimmanagotitharunkumarhello" || FAILED=1
+          exit "$FAILED"
 
